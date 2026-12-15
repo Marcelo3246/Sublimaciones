@@ -67,6 +67,7 @@ Punto de entrada a la especificación de **DLL Sublimados**: sistema de gestión
 
 ## Notas de apoyo
 
+- [21 Validación de IP confiable para el login](21-validacion-ip-login.md) — motivo, configuración de proxies confiables y pruebas del ajuste al conteo de intentos fallidos.
 - [20 Integración de `origin/develop` en `feature-jorge`](20-integracion-origin-develop-en-feature-jorge.md) — resultado del merge local, commits incorporados y verificación de conflictos.
 - [19 Integración local del backend del PR 14](19-integracion-backend-pr-14.md) — cambios incorporados a `feature-jorge`, estructura funcional, ajuste de rutas y validaciones pendientes.
 - [21 Guía de consumo de APIs para Frontend y uso de Bruno](21-guia-consumo-apis-frontend-y-bruno.md) — mapa completo de endpoints activos y pendientes (`/api/v1/`), consumo de APIs futuras, integración en React + Vite y manual de Bruno.
