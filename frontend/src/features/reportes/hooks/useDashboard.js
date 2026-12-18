@@ -1,11 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { obtenerDashboard } from "../api/reportesApi";
 
-/** Datos del dashboard; se refrescan solos cada minuto mientras la pantalla está abierta. */
-export function useDashboard() {
+export function useDashboard(localId = "todos") {
   return useQuery({
-    queryKey: ["reportes", "dashboard"],
-    queryFn: obtenerDashboard,
-    refetchInterval: 60_000,
+    queryKey: ["reports", "dashboard", localId],
+    queryFn: ({ queryKey }) => obtenerDashboard(queryKey[2]),
+    staleTime: 30_000,
   });
 }

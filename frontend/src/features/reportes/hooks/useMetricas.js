@@ -1,14 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
-import { useAuth } from "../../../hooks/useAuth";
-import { obtenerMetricas } from "../api/metricasApi";
+import { obtenerMetricas } from "../api/reportesApi";
+import { useLocalActivo } from "../../../hooks/useLocalActivo";
 
-/** Métricas del mes actual; solo se piden si el usuario es administrador. */
-export function useMetricas() {
-  const esAdmin = useAuth((estado) => estado.usuario?.rol === "admin");
+export function useMetricas({ anio, mes } = {}) {
+  const localId = useLocalActivo((state) => state.localId);
 
   return useQuery({
-    queryKey: ["reportes", "metricas"],
-    queryFn: obtenerMetricas,
-    enabled: esAdmin,
+    queryKey: ["reports", "metrics", anio, mes, localId ?? "todos"],
+    queryFn: ({ queryKey }) =>
+      obtenerMetricas({ anio: queryKey[2], mes: queryKey[3], localId: queryKey[4] }),
+    staleTime: 30_000,
   });
 }

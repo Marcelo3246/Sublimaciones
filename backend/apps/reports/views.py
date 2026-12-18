@@ -19,21 +19,22 @@ class DashboardView(APIView):
 
     def get(self, request):
         """Recibe la petición y retorna el resumen del dashboard."""
-        return Response(DashboardService(request.user).resumen())
+        local_id = request.query_params.get("local")
+        return Response(
+            DashboardService(request.user, local_id=local_id).resumen()
+        )
 
 
 class MetricasView(APIView):
-    """Métricas generales de la empresa, solo para administradores."""
-
     permission_classes = [SoloAdministrador]
 
     def get(self, request):
-        """Recibe anio y mes opcionales y retorna las métricas."""
         periodo = PeriodoSerializer(data=request.query_params)
         periodo.is_valid(raise_exception=True)
         hoy = timezone.localdate()
+        local_id = request.query_params.get("local")
         return Response(
-            CalculadorDeMetricas().resumen(
+            CalculadorDeMetricas(local_id=local_id).resumen(
                 periodo.validated_data.get("anio", hoy.year),
                 periodo.validated_data.get("mes", hoy.month),
             )
