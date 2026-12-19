@@ -7,6 +7,7 @@ import { TablaPedidosProduccion } from "../components/TablaPedidosProduccion";
 import { TablaStockCritico } from "../components/TablaStockCritico";
 import { TarjetaIndicador } from "../components/TarjetaIndicador";
 import { useDashboard } from "../hooks/useDashboard";
+import { useLocalActivo } from "../../../hooks/useLocalActivo";
 
 /** Ventas de hoy: el monto en USD va grande y el de bolívares, si hay, en la nota. */
 function resumenVentas({ pedidos, totales }) {
@@ -53,7 +54,10 @@ function Contenido({ datos }) {
 }
 
 export function DashboardPage() {
-  const { data, isPending, isError, refetch, isFetching } = useDashboard();
+  // Zustand: leer el localId seleccionado en toda la app
+  const localId = useLocalActivo((state) => state.localId);
+
+  const { data, isPending, isError, refetch, isFetching } = useDashboard(localId ?? "todos");
 
   return (
     <>

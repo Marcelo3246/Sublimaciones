@@ -6,12 +6,16 @@ ventas, inventario, compras, producción y núcleo.
 
 from datetime import datetime, timezone
 
-from django.db import connection
 from django.db.models import Count, Q, Sum
+from django.db.models.functions import Lower, Trim
 from django.utils import timezone as django_timezone
 
+from backend.apps.catalog.models import VarianteProducto, Producto
+from backend.apps.core.models import Usuario
 from backend.apps.inventory.models import NivelMinimo, Stock
 from backend.apps.inventory.permissions import locales_operables
+from backend.apps.production.models import OrdenProduccion
+from backend.apps.purchasing.models import FacturaCompra
 from backend.apps.sales.choices import EstadoPedido
 from backend.apps.sales.models import PedidoVenta
 
@@ -19,10 +23,16 @@ from backend.apps.sales.models import PedidoVenta
 class DashboardService:
     """Calcula el dashboard limitado a los locales que opera el usuario."""
 
-    def __init__(self, usuario):
-        """Recibe el usuario autenticado que consulta el dashboard."""
+    def __init__(self, usuario, local_id=None):
+        """Recibe el usuario autenticado y un local opcional para filtrar."""
         self.locales = locales_operables(usuario)
-
+        if local_id and local_id != "todos":
+            try:
+                local_id = int(local_id)
+            except (TypeError, ValueError):
+                local_id = None
+            if local_id is not None:
+                self.locales = self.locales.filter(id=local_id) 
     def _pedidos(self):
         """Retorna los pedidos activos de los locales del usuario."""
         return PedidoVenta.objects.filter(
@@ -114,12 +124,27 @@ class DashboardService:
                     ),
                 }
             )
+
+        # Calcular faltante para ordenar urgencia de compra
+        for item in items:
+            item["faltante"] = str(
+                float(item["cantidad_minima_alerta"])
+                - float(item["cantidad_disponible"])
+            )
+
+        top_3_comprar = sorted(
+            items,
+            key=lambda i: float(i["faltante"]),
+            reverse=True,
+        )[:3]
+
         return {
             "cantidad": len(items),
             "sin_existencia": sum(
                 1 for i in items if float(i["cantidad_disponible"]) == 0
             ),
             "items": items,
+            "top_3_comprar": top_3_comprar,
         }
 
     def resumen(self):
@@ -132,20 +157,17 @@ class DashboardService:
 
 
 class CalculadorDeMetricas:
-    """Métricas generales del negocio mediante consultas SQL."""
+    """Métricas generales del negocio mediante el ORM de Django."""
 
-    def __init__(self, conn=connection):
-        """Recibe una conexión que provea cursores (por defecto, Django)."""
-        self.conn = conn
+    def __init__(self, local_id=None):
+        self.local_id = local_id if (local_id and str(local_id).lower() != "todos") else None
 
     def _rango_mes(self, anio, mes):
-        """Retorna el inicio del mes y el inicio del mes siguiente."""
         inicio = datetime(anio, mes, 1, tzinfo=timezone.utc)
         siguiente = (anio + 1, 1) if mes == 12 else (anio, mes + 1)
         return inicio, datetime(*siguiente, 1, tzinfo=timezone.utc)
 
     def _limpiar_serie(self, filas, etiqueta_vacia="Sin especificar"):
-        """Agrupa filas (etiqueta, valor) y las ordena de mayor a menor."""
         acumulado = {}
         for etiqueta_raw, valor_raw in filas:
             etiqueta = str(etiqueta_raw or "").strip() or etiqueta_vacia
@@ -161,60 +183,76 @@ class CalculadorDeMetricas:
         )
 
     def usuarios_nuevos_mes(self, anio, mes):
-        """Retorna cuántos usuarios activos se crearon en el mes."""
-        with self.conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT COUNT(DISTINCT LOWER(TRIM(u.correo)))
-                FROM nucleo.usuario u
-                WHERE u.activo = true
-                  AND u.correo IS NOT NULL
-                  AND TRIM(u.correo) <> ''
-                  AND u.creado_en >= %s
-                  AND u.creado_en < %s
-                """,
-                self._rango_mes(anio, mes),
+        inicio, fin = self._rango_mes(anio, mes)
+        qs = (
+            Usuario.objects.filter(
+                activo=True,
+                creado_en__gte=inicio,
+                creado_en__lt=fin,
             )
-            fila = cur.fetchone()
-        return int(fila[0] or 0)
+            .exclude(correo__isnull=True)
+            .exclude(correo__regex=r"^\s*$")
+        )
+        if self.local_id:
+            qs = qs.filter(local_id=self.local_id)
+
+        return (
+            qs.annotate(correo_norm=Lower(Trim("correo")))
+            .values("correo_norm")
+            .distinct()
+            .count()
+        )
 
     def cantidad_por_producto_grafica(self):
-        """Retorna las unidades en órdenes no anuladas por producto."""
-        with self.conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT p.nombre, COALESCE(SUM(op.cantidad), 0)
-                FROM produccion.orden_produccion op
-                JOIN catalogo.variante_producto vp ON vp.id = op.variante_id
-                JOIN catalogo.producto p ON p.id = vp.producto_id
-                WHERE op.activo = true
-                  AND op.estado <> 'ANULADA'
-                GROUP BY p.nombre
-                """
-            )
-            filas = cur.fetchall()
-        return self._limpiar_serie(filas, "Producto sin nombre")
+        qs = (
+            OrdenProduccion.objects.filter(activo=True)
+            .exclude(estado="ANULADA")
+        )
+        if self.local_id:
+            qs = qs.filter(local_origen_id=self.local_id)
+
+        filas = (
+            qs.values("variante__producto__nombre")
+            .annotate(total=Sum("cantidad"))
+            .order_by("-total")
+        )
+        return [
+            {
+                "etiqueta": f["variante__producto__nombre"] or "Producto sin nombre",
+                "valor": round(float(f["total"] or 0), 2),
+            }
+            for f in filas
+        ]
 
     def facturas_por_moneda_grafica(self, anio, mes):
-        """Retorna el monto de facturas de compra del mes por moneda."""
         inicio, fin = self._rango_mes(anio, mes)
-        with self.conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT fc.moneda, COALESCE(SUM(fc.total), 0)
-                FROM compras.factura_compra fc
-                WHERE fc.activo = true
-                  AND fc.fecha_emision >= %s
-                  AND fc.fecha_emision < %s
-                GROUP BY fc.moneda
-                """,
-                (inicio.date(), fin.date()),
+        qs = FacturaCompra.objects.filter(
+            activo=True,
+            fecha_emision__gte=inicio.date(),
+            fecha_emision__lt=fin.date(),
+        )
+        if self.local_id:
+            # FacturaCompra no tiene local directo; filtra por la orden o recepción:
+            # Ajusta según cuál use tu modelo (orden_compra__local o recepcion_compra__local)
+            qs = qs.filter(
+                Q(orden_compra__local_id=self.local_id)
+                | Q(recepcion_compra__local_id=self.local_id)
             )
-            filas = cur.fetchall()
-        return self._limpiar_serie(filas, "Sin moneda")
+
+        filas = (
+            qs.values("moneda")
+            .annotate(total=Sum("total"))
+            .order_by("moneda")
+        )
+        return [
+            {
+                "etiqueta": f["moneda"] or "Sin moneda",
+                "valor": round(float(f["total"] or 0), 2),
+            }
+            for f in filas
+        ]
 
     def resumen(self, anio, mes):
-        """Retorna todas las métricas del mes indicado."""
         productos = self.cantidad_por_producto_grafica()
         return {
             "anio": anio,
